@@ -15,8 +15,8 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/attaswift/BigInt.git", exact: "5.3.0"),
         .package(url: "https://github.com/groue/GRDB.swift.git", exact: "6.29.3"),
-        .package(url: "https://github.com/horizontalsystems/HdWalletKit.Swift.git", exact: "1.3.2"),
-        .package(url: "https://github.com/horizontalsystems/HsCryptoKit.Swift.git", exact: "1.3.2"),
+        .package(url: "https://github.com/horizontalsystems/HdWalletKit.Swift.git", .upToNextMajor(from: "1.4.0")),
+        .package(url: "https://github.com/horizontalsystems/HsCryptoKit.Swift.git", .upToNextMajor(from: "1.4.0")),
         .package(url: "https://github.com/horizontalsystems/HsExtensions.Swift.git", exact: "1.0.6"),
         .package(url: "https://github.com/horizontalsystems/HsToolKit.Swift.git", exact: "2.0.7"),
     ],

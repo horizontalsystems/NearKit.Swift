@@ -5,7 +5,7 @@ import GRDB
 import HsToolKit
 
 /// Public facade. Instantiate via `Kit.instance(accountId:network:rpcUrls:fastNearApiKey:walletId:)`;
-/// the kit never holds a key - a `Signer` is passed into each call that signs.
+/// the kit never holds a key - an `ISigner` is passed into each call that signs.
 public class Kit {
     public static let syncInterval: TimeInterval = 15
     /// Request timeout of every NEAR RPC and FastNEAR call: a node that sends nothing for 10 s, at any
@@ -321,7 +321,7 @@ public class Kit {
     // MARK: - Sending
 
     /// Sends NEAR. A named receiver must exist; implicit receivers are created by the transfer.
-    public func sendNear(receiverId: String, amount: BigUInt, signer: Signer) async throws -> Transaction {
+    public func sendNear(receiverId: String, amount: BigUInt, signer: any ISigner) async throws -> Transaction {
         try AccountId.validate(receiverId)
         if !AccountId.isImplicit(receiverId), try await !doesAccountExist(accountId: receiverId) {
             throw SendError.receiverNotFound(receiverId)
@@ -338,7 +338,7 @@ public class Kit {
     ///
     /// Pass the `estimate` the user confirmed: the send then fails with
     /// `SendError.storageDepositChanged` if the contract now asks for a different deposit.
-    public func sendFt(contractId: String, receiverId: String, amount: BigUInt, memo: String? = nil, estimate: FtTransferEstimate? = nil, signer: Signer) async throws -> Transaction {
+    public func sendFt(contractId: String, receiverId: String, amount: BigUInt, memo: String? = nil, estimate: FtTransferEstimate? = nil, signer: any ISigner) async throws -> Transaction {
         try AccountId.validate(contractId)
         try AccountId.validate(receiverId)
         guard amount > 0 else {
@@ -353,7 +353,7 @@ public class Kit {
     }
 
     /// Signs and submits arbitrary actions, e.g. a swap deposit.
-    public func sendTransaction(receiverId: String, actions: [Action], signer: Signer) async throws -> Transaction {
+    public func sendTransaction(receiverId: String, actions: [Action], signer: any ISigner) async throws -> Transaction {
         try AccountId.validate(receiverId)
         guard !actions.isEmpty else {
             throw SendError.noActions
@@ -362,26 +362,25 @@ public class Kit {
     }
 
     /// Signs without submitting, with a fresh nonce and block hash.
-    public func signTransaction(receiverId: String, actions: [Action], signer: Signer) async throws -> SignedTransaction {
+    public func signTransaction(receiverId: String, actions: [Action], signer: any ISigner) async throws -> SignedTransaction {
         try AccountId.validate(receiverId)
         return try await transactionSender.sign(signer: signer, receiverId: receiverId, actions: actions)
     }
 
     /// Signs a transaction someone else built (WalletConnect `near_signTransaction`). The signer id
-    /// must be this kit's account and the public key the signer's; the nonce and block hash are
-    /// taken as given.
-    public func signTransaction(_ transaction: NearTransaction, signer: Signer) throws -> SignedTransaction {
+    /// must be this kit's account and the public key the signer's, otherwise
+    /// `SendError.signerMismatch`; the nonce and block hash are taken as given.
+    public func signTransaction(_ transaction: NearTransaction, signer: any ISigner) async throws -> SignedTransaction {
         guard transaction.signerId == accountId else {
             throw SendError.signerMismatch
         }
-        return try signer.sign(transaction)
+        return try await Signing.sign(transaction, signer: signer)
     }
 
     /// Signs a NEP-413 message (WalletConnect `near_signMessage`). Only a full-access key of the
     /// account signs: a dApp verifies the signature against the account's keys.
-    public func signMessage(_ payload: MessagePayload, signer: Signer) async throws -> SignedMessage {
-        _ = try await transactionSender.requireFullAccess(signer: signer)
-        return try SignedMessage(accountId: accountId, publicKey: signer.publicKey, signature: signer.sign(payload))
+    public func signMessage(_ payload: MessagePayload, signer: any ISigner) async throws -> SignedMessage {
+        try await transactionSender.sign(payload: payload, signer: signer)
     }
 
     /// Submits a transaction signed elsewhere and records it as pending. It must be signed by this
@@ -396,7 +395,7 @@ public class Kit {
         return transaction
     }
 
-    private func send(signer: Signer, receiverId: String, actions: [Action]) async throws -> Transaction {
+    private func send(signer: any ISigner, receiverId: String, actions: [Action]) async throws -> Transaction {
         let transaction = try await transactionSender.send(signer: signer, receiverId: receiverId, actions: actions)
         await syncAfterSend()
         return transaction
@@ -405,6 +404,42 @@ public class Kit {
     private func syncAfterSend() async {
         // the send already succeeded; if this cycle fails the next timer tick picks the state up
         await syncManager.syncNow()
+    }
+}
+
+// MARK: - Sending with a seed-based signer
+
+/// The calls that take a `Signer` made from a seed or private key. Each one runs the `ISigner`
+/// call of the same name with that key.
+@available(*, deprecated, message: "Takes a signer made from a seed or private key. Use the overload taking `any ISigner`.")
+public extension Kit {
+    func sendNear(receiverId: String, amount: BigUInt, signer: Signer) async throws -> Transaction {
+        try await sendNear(receiverId: receiverId, amount: amount, signer: signer.keySigner)
+    }
+
+    func sendFt(contractId: String, receiverId: String, amount: BigUInt, memo: String? = nil, estimate: FtTransferEstimate? = nil, signer: Signer) async throws -> Transaction {
+        try await sendFt(contractId: contractId, receiverId: receiverId, amount: amount, memo: memo, estimate: estimate, signer: signer.keySigner)
+    }
+
+    func sendTransaction(receiverId: String, actions: [Action], signer: Signer) async throws -> Transaction {
+        try await sendTransaction(receiverId: receiverId, actions: actions, signer: signer.keySigner)
+    }
+
+    func signTransaction(receiverId: String, actions: [Action], signer: Signer) async throws -> SignedTransaction {
+        try await signTransaction(receiverId: receiverId, actions: actions, signer: signer.keySigner)
+    }
+
+    /// Synchronous, unlike the `ISigner` overload. A transaction naming another public key throws
+    /// `Signer.SignError.publicKeyMismatch`.
+    func signTransaction(_ transaction: NearTransaction, signer: Signer) throws -> SignedTransaction {
+        guard transaction.signerId == accountId else {
+            throw SendError.signerMismatch
+        }
+        return try signer.sign(transaction)
+    }
+
+    func signMessage(_ payload: MessagePayload, signer: Signer) async throws -> SignedMessage {
+        try await signMessage(payload, signer: signer.keySigner)
     }
 }
 

@@ -25,22 +25,22 @@ final class TransactionSender {
     }
 
     /// Builds and signs without submitting. The nonce and block hash come from the chain.
-    func sign(signer: Signer, receiverId: String, actions: [Action]) async throws -> SignedTransaction {
+    func sign(signer: any ISigner, receiverId: String, actions: [Action]) async throws -> SignedTransaction {
         try await queue.run { [self] in
             try await signWithHeight(signer: signer, receiverId: receiverId, actions: actions).0
         }
     }
 
-    func send(signer: Signer, receiverId: String, actions: [Action]) async throws -> Transaction {
+    func send(signer: any ISigner, receiverId: String, actions: [Action]) async throws -> Transaction {
         try await queue.run { [self] in
             let (signed, height) = try await signWithHeight(signer: signer, receiverId: receiverId, actions: actions)
             return try await submit(signed: signed, referenceHeight: height)
         }
     }
 
-    /// Fails unless `signer`'s key is a full-access key of the account.
-    func requireFullAccess(signer: Signer) async throws -> AccessKeyView {
-        guard let accessKey = try await rpcApiProvider.viewAccessKey(accountId: accountId, publicKey: signer.publicKey.description) else {
+    /// Fails unless `publicKey` is a full-access key of the account.
+    func requireFullAccess(publicKey: PublicKey) async throws -> AccessKeyView {
+        guard let accessKey = try await rpcApiProvider.viewAccessKey(accountId: accountId, publicKey: publicKey.description) else {
             throw SendError.accessKeyNotFound
         }
         guard accessKey.isFullAccess else {
@@ -49,21 +49,33 @@ final class TransactionSender {
         return accessKey
     }
 
-    private func signWithHeight(signer: Signer, receiverId: String, actions: [Action]) async throws -> (SignedTransaction, Int) {
-        let accessKey = try await requireFullAccess(signer: signer)
+    /// Signs a NEP-413 message with a full-access key of the account.
+    func sign(payload: MessagePayload, signer: any ISigner) async throws -> SignedMessage {
+        let publicKey = try Signing.publicKey(of: signer)
+        let hash = try payload.hash()
+        _ = try await requireFullAccess(publicKey: publicKey)
+        let signature = try await Signing.signature(of: hash, signer: signer, publicKey: publicKey)
+        return SignedMessage(accountId: accountId, publicKey: publicKey, signature: signature)
+    }
+
+    /// The signer gets only the transaction's hash; a signature that does not verify for its key
+    /// and that hash throws here, before anything is submitted or recorded.
+    private func signWithHeight(signer: any ISigner, receiverId: String, actions: [Action]) async throws -> (SignedTransaction, Int) {
+        let publicKey = try Signing.publicKey(of: signer)
+        let accessKey = try await requireFullAccess(publicKey: publicKey)
         guard accessKey.nonce < UInt64.max else {
             throw InvalidResponse("view_access_key: nonce out of range")
         }
 
         let transaction = try NearTransaction(
             signerId: accountId,
-            publicKey: signer.publicKey,
+            publicKey: publicKey,
             nonce: accessKey.nonce + 1,
             receiverId: receiverId,
             blockHash: Base58.strictDecode(accessKey.blockHash, count: NearTransaction.blockHashSize),
             actions: actions
         )
-        return (try signer.sign(transaction), accessKey.blockHeight)
+        return try await (Signing.sign(transaction, signer: signer), accessKey.blockHeight)
     }
 
     /// Submits an already signed transaction (e.g. one signed for a dApp). `referenceHeight` is the
