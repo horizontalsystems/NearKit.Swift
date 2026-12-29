@@ -26,7 +26,10 @@ public class Signer {
         guard transaction.publicKey == publicKey else {
             throw SignError.publicKeyMismatch
         }
-        return try SignedTransaction(transaction: transaction, signature: sign(data: transaction.hash()))
+        let hash = transaction.hash()
+        let signature = try sign(data: hash)
+        try Signing.verify(signature: signature, message: hash, publicKey: publicKey)
+        return try SignedTransaction(transaction: transaction, signature: signature)
     }
 
     /// Signs a NEP-413 message (`near_signMessage`).
@@ -37,11 +40,12 @@ public class Signer {
     /// Private on purpose: signing caller-chosen bytes would sign a transaction for anyone who
     /// passes its hash. Everything signed goes through a typed, domain-separated payload.
     private func sign(data: Data) throws -> Data {
-        do {
-            return try Data(signingKey.signature(for: data))
-        } catch {
-            throw SignError.signingFailed(underlying: error)
-        }
+        try keySigner.signature(for: data)
+    }
+
+    /// This key behind `ISigner`: the path every send and signature of the kit takes.
+    var keySigner: KeySigner {
+        KeySigner(signingKey: signingKey)
     }
 }
 
@@ -53,11 +57,13 @@ public extension Signer {
     /// 44'/397'/0'/0'/1' and is a different key.
     static let derivationPath = "m/44'/397'/0'"
 
+    @available(*, deprecated, message: "Hands the seed to the kit. Implement ISigner and pass it to the Kit methods taking `any ISigner`.")
     static func instance(seed: Data) throws -> Signer {
         try Signer(privateKey: privateKey(seed: seed))
     }
 
     /// Parses `ed25519:<base58>` holding either the 64-byte secret key or the 32-byte seed.
+    @available(*, deprecated, message: "Hands the secret key to the kit. Implement ISigner and pass it to the Kit methods taking `any ISigner`.")
     static func instance(secretKey: String) throws -> Signer {
         let trimmed = secretKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = trimmed.hasPrefix(PublicKey.prefix) ? String(trimmed.dropFirst(PublicKey.prefix.count)) : trimmed
@@ -82,17 +88,26 @@ public extension Signer {
         }
     }
 
+    @available(*, deprecated, message: "Hands the private key to the kit. Implement ISigner and pass it to the Kit methods taking `any ISigner`.")
     static func instance(privateKey: Data) throws -> Signer {
         try Signer(privateKey: privateKey)
     }
 
     static func publicKey(seed: Data) throws -> PublicKey {
-        try instance(seed: seed).publicKey
+        try Signer(privateKey: privateKey(seed: seed)).publicKey
     }
 
     /// The implicit account id of the seed's key.
     static func address(seed: Data) throws -> String {
         try publicKey(seed: seed).implicitAccountId
+    }
+
+    /// The implicit account id of a raw 32-byte Ed25519 public key, e.g. an `ISigner`'s.
+    static func address(publicKey: Data) throws -> String {
+        guard let publicKey = try? PublicKey(data: publicKey) else {
+            throw Kit.SignError.invalidPublicKey
+        }
+        return publicKey.implicitAccountId
     }
 
     internal static func privateKey(seed: Data) throws -> Data {

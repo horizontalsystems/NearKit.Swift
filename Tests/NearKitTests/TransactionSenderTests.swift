@@ -129,7 +129,7 @@ final class TransactionSenderTests: XCTestCase {
         near.rpc.answer("query.view_access_key", .result(FakeNear.accessKey(nonce: 41, blockHeight: 5000)))
         near.rpc.answer("send_tx", included)
 
-        let transaction = try await sender.send(signer: signer, receiverId: "bob.near", actions: [.transfer(deposit: 10)])
+        let transaction = try await sender.send(signer: signer.keySigner, receiverId: "bob.near", actions: [.transfer(deposit: 10)])
 
         let sentBase64 = try XCTUnwrap(near.rpc.calls("send_tx").first?.params["signed_tx_base64"] as? String)
         let sent = try SignedTransaction.decode(XCTUnwrap(Data(base64Encoded: sentBase64)))
@@ -144,7 +144,7 @@ final class TransactionSenderTests: XCTestCase {
         near.rpc.answer("query.view_access_key", .result(["error": "access key ed25519:abc does not exist while viewing", "block_height": 1, "block_hash": "x"]))
 
         await assertThrows({ ($0 as? SendError) == .accessKeyNotFound }) {
-            try await sender.send(signer: signer, receiverId: "bob.near", actions: [.transfer(deposit: 10)])
+            try await sender.send(signer: signer.keySigner, receiverId: "bob.near", actions: [.transfer(deposit: 10)])
         }
         // deterministic: the second node is not asked
         XCTAssertEqual(near.rpc.calls("query.view_access_key").count, 1)
@@ -154,7 +154,7 @@ final class TransactionSenderTests: XCTestCase {
         near.rpc.answer("query.view_access_key", .result(FakeNear.accessKey(fullAccess: false)))
 
         await assertThrows({ ($0 as? SendError) == .notFullAccessKey }) {
-            try await sender.send(signer: signer, receiverId: "bob.near", actions: [.transfer(deposit: 10)])
+            try await sender.send(signer: signer.keySigner, receiverId: "bob.near", actions: [.transfer(deposit: 10)])
         }
     }
 
@@ -173,7 +173,7 @@ final class TransactionSenderTests: XCTestCase {
         near.rpc.answer("query.view_access_key", .result(FakeNear.accessKey(blockHeight: Int.max)))
         near.rpc.answer("send_tx", included)
 
-        let transaction = try await sender.send(signer: signer, receiverId: "bob.near", actions: [.transfer(deposit: 10)])
+        let transaction = try await sender.send(signer: signer.keySigner, receiverId: "bob.near", actions: [.transfer(deposit: 10)])
 
         XCTAssertEqual(transaction.expiresAfterHeight, Int.max &+ TransactionSender.transactionValidityBlocks)
     }
